@@ -1,0 +1,102 @@
+
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Locket AI Filter</title>
+<style>
+*{box-sizing:border-box}
+body{background:#171717;color:white;font-family:Arial;text-align:center;padding:20px;max-width:500px;margin:auto}
+input,select,button{width:100%;padding:15px;border:0;border-radius:15px;margin:8px 0;font-size:16px}
+input,select{background:#303030;color:white}
+button{background:#FFD000;color:black;font-weight:bold}
+button:disabled{opacity:.5}
+img{width:100%;border-radius:20px;margin-top:15px}
+</style>
+</head>
+<body>
+
+<h1>✨ Locket AI Filter</h1>
+<p>Powered by FLUX.2 Klein 4B</p>
+
+<input type="password" id="secret" placeholder="Nhập FILTER_SECRET">
+<input type="file" id="photo" accept="image/*">
+
+<select id="filter">
+<option value="looks_maxxing">Looks-Maxxing</option>
+<option value="influencer">Influencer</option>
+<option value="toothless">Toothless</option>
+<option value="bowling_ball">Bowling Ball</option>
+<option value="blonde_bleached">Blonde Bleached</option>
+<option value="beard">Beard</option>
+<option value="bob_cut">Bob Cut</option>
+<option value="okay_wig">Okay Wig</option>
+</select>
+
+<button id="btn" onclick="generate()">✨ Tạo diện mạo</button>
+
+<p id="status"></p>
+<img id="result" hidden>
+
+<script>
+async function generate() {
+    const file = document.getElementById("photo").files[0];
+    const secret = document.getElementById("secret").value;
+    const filter = document.getElementById("filter").value;
+    const status = document.getElementById("status");
+    const btn = document.getElementById("btn");
+    const result = document.getElementById("result");
+
+    if (!file || !secret) {
+        alert("Hãy chọn ảnh và nhập FILTER_SECRET");
+        return;
+    }
+
+    btn.disabled = true;
+    status.textContent = "Đang tạo ảnh AI...";
+    result.hidden = true;
+
+    try {
+        const img = await createImageBitmap(file);
+        const canvas = document.createElement("canvas");
+        const scale = Math.min(500 / img.width, 500 / img.height, 1);
+
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+
+        canvas.getContext("2d").drawImage(
+            img, 0, 0, canvas.width, canvas.height
+        );
+
+        const image = canvas.toDataURL("image/jpeg", 0.9);
+
+        const response = await fetch("/api/filter", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + secret
+            },
+            body: JSON.stringify({image, filter})
+        });
+
+        const data = await response.json();
+
+        if (!response.ok || !data.result?.image) {
+            throw new Error(JSON.stringify(data));
+        }
+
+        result.src = "data:image/jpeg;base64," + data.result.image;
+        result.hidden = false;
+        status.textContent = "✅ Tạo ảnh thành công!";
+
+    } catch (e) {
+        status.textContent = "❌ " + e.message;
+    } finally {
+        btn.disabled = false;
+    }
+}
+</script>
+
+</body>
+</html>
