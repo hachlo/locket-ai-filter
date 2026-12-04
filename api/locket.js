@@ -51,7 +51,7 @@ module.exports = async (req, res) => {
     iu.port = "";
 
     const f = String(p.f || "");
-    const prompt = Object.hasOwn(FILTERS, f) ? FILTERS[f] + SUFFIX : String(p.p || "").slice(0, 3000);
+    const prompt = String(p.p || "").slice(0, 3000);
     if (!prompt) return res.status(400).send("error: no prompt");
 
     const day = dayVN();
