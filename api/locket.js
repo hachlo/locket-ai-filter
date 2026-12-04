@@ -22,6 +22,22 @@ function sniff(buf) {
   return "image/webp";
 }
 
+// Giới hạn theo ngày (giờ VN) bằng Upstash Redis. Không đặt biến UPSTASH_* thì bỏ qua giới hạn.
+// Biến tuỳ chọn: LIMIT_USER_DAY (mặc định 10 lượt/tài khoản/ngày), LIMIT_GLOBAL_DAY (mặc định 200 lượt/ngày toàn bộ)
+async function bump(key) {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const tok = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !tok) return 0;
+  const r = await fetch(url + "/pipeline", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + tok },
+    body: JSON.stringify([["INCR", key], ["EXPIRE", key, 172800]]),
+  });
+  const j = await r.json();
+  return Number(j && j[0] && j[0].result) || 0;
+}
+function dayVN() { return new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10); }
+
 module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
@@ -37,6 +53,18 @@ module.exports = async (req, res) => {
     const f = String(p.f || "");
     const prompt = Object.hasOwn(FILTERS, f) ? FILTERS[f] + SUFFIX : String(p.p || "").slice(0, 3000);
     if (!prompt) return res.status(400).send("error: no prompt");
+
+    const day = dayVN();
+    const uid = String(p.i || "unknown").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "unknown";
+    const gLimit = Number(process.env.LIMIT_GLOBAL_DAY) || 200;
+    const uLimit = Number(process.env.LIMIT_USER_DAY) || 10;
+    // Tài khoản không giới hạn: biến UNLIMITED_UIDS (cách nhau bằng dấu phẩy, có thể là phần đầu của uid)
+    const owners = String(process.env.UNLIMITED_UIDS || "").split(",").map((x) => x.trim()).filter(Boolean);
+    const isOwner = owners.some((o) => uid.startsWith(o));
+    if (!isOwner) {
+    if ((await bump("ai:u:" + uid + ":" + day)) > uLimit) return res.status(429).send("error: user daily limit");
+    if ((await bump("ai:g:" + day)) > gLimit) return res.status(429).send("error: global daily limit");
+    }
 
     const pr = await fetch(iu.toString());
     if (!pr.ok) return res.status(502).send("error: photo " + pr.status);
