@@ -1,6 +1,6 @@
 // Locket gọi bằng link: /api/locket?k=<base64url JSON {u: link ảnh, p: prompt của Locket, f: filter_id, s: bí mật}>
 // Trả về ảnh đã chỉnh bằng Cloudflare Workers AI (flux-2-klein-4b). Không lưu gì.
-// Biến môi trường dùng chung với filter.js: FILTER_SECRET, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN
+// Biến môi trường: FILTER_SECRET, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (thêm _2, _3... cho tài khoản Cloudflare khác)
 
 // Prompt ngắn riêng cho từng mẫu (nếu có thì ưu tiên). Mẫu nào không có ở đây sẽ dùng prompt Locket gửi.
 const FILTERS = {
@@ -70,24 +70,41 @@ module.exports = async (req, res) => {
     if (!pr.ok) return res.status(502).send("error: photo " + pr.status);
     const photo = Buffer.from(await pr.arrayBuffer());
 
-    const form = new FormData();
-    form.append("prompt", prompt);
-    form.append("input_image_0", new Blob([photo]), "photo.jpg");
-    form.append("width", String(SIZE));
-    form.append("height", String(SIZE));
-
-    const account = process.env.CLOUDFLARE_ACCOUNT_ID;
-    const token = process.env.CLOUDFLARE_API_TOKEN;
-    const cr = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`,
-      { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form }
-    );
-    const cj = await cr.json().catch(() => ({}));
-    const b64 = (cj.result && cj.result.image) || cj.image;
-    if (!cr.ok || !b64) {
-      const m = (cj.errors && cj.errors[0] && cj.errors[0].message) || "no image";
-      return res.status(502).send("error: cloudflare " + cr.status + " " + String(m).slice(0, 200));
+    // Nhiều tài khoản Cloudflare: CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN, rồi _2, _3...
+    // Thử lần lượt; tài khoản nào hết Neurons (hoặc lỗi) thì chuyển sang tài khoản kế tiếp.
+    const accounts = [];
+    for (let n = 1; n <= 5; n++) {
+      const suf = n === 1 ? "" : "_" + n;
+      const a = process.env["CLOUDFLARE_ACCOUNT_ID" + suf];
+      const t = process.env["CLOUDFLARE_API_TOKEN" + suf];
+      if (a && t) accounts.push({ a, t });
     }
+    if (!accounts.length) return res.status(500).send("error: no cloudflare account");
+
+    let b64 = null;
+    let lastErr = "";
+    for (const acc of accounts) {
+      const form = new FormData(); // tạo lại cho mỗi lần thử
+      form.append("prompt", prompt);
+      form.append("input_image_0", new Blob([photo]), "photo.jpg");
+      form.append("width", String(SIZE));
+      form.append("height", String(SIZE));
+      try {
+        const cr = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${acc.a}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`,
+          { method: "POST", headers: { Authorization: `Bearer ${acc.t}` }, body: form }
+        );
+        const cj = await cr.json().catch(() => ({}));
+        b64 = (cj.result && cj.result.image) || cj.image;
+        if (cr.ok && b64) break;
+        b64 = null;
+        const m = (cj.errors && cj.errors[0] && cj.errors[0].message) || "no image";
+        lastErr = "cloudflare " + cr.status + " " + String(m).slice(0, 200);
+      } catch (e) {
+        lastErr = "cloudflare " + e.message;
+      }
+    }
+    if (!b64) return res.status(502).send("error: " + lastErr);
     const out = Buffer.from(b64, "base64");
     res.setHeader("Content-Type", sniff(out));
     res.status(200).send(out);
