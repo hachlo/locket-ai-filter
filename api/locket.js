@@ -82,8 +82,10 @@ module.exports = async (req, res) => {
     if (!accounts.length) return res.status(500).send("error: no cloudflare account");
 
     let b64 = null;
-    let lastErr = "";
+    const errs = []; // lỗi của từng tài khoản (để biết tài khoản nào hỏng, lỗi gì)
+    let idx = 0;
     for (const acc of accounts) {
+      idx++;
       const form = new FormData(); // tạo lại cho mỗi lần thử
       form.append("prompt", prompt);
       form.append("input_image_0", new Blob([photo]), "photo.jpg");
@@ -99,12 +101,12 @@ module.exports = async (req, res) => {
         if (cr.ok && b64) break;
         b64 = null;
         const m = (cj.errors && cj.errors[0] && cj.errors[0].message) || "no image";
-        lastErr = "cloudflare " + cr.status + " " + String(m).slice(0, 200);
+        errs.push("#" + idx + " (..." + String(acc.a).slice(-4) + ") " + cr.status + " " + String(m).slice(0, 160));
       } catch (e) {
-        lastErr = "cloudflare " + e.message;
+        errs.push("#" + idx + " (..." + String(acc.a).slice(-4) + ") " + e.message);
       }
     }
-    if (!b64) return res.status(502).send("error: " + lastErr);
+    if (!b64) return res.status(502).send("error: " + accounts.length + " tai khoan, tat ca loi | " + errs.join(" | "));
     const out = Buffer.from(b64, "base64");
     res.setHeader("Content-Type", sniff(out));
     res.status(200).send(out);
