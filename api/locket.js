@@ -42,7 +42,12 @@ module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const k = String(req.query.k || "").replace(/\.jpg$/i, "");
-    const p = JSON.parse(Buffer.from(k, "base64url").toString("utf8"));
+    let p;
+    try {
+      p = JSON.parse(Buffer.from(k, "base64url").toString("utf8"));
+    } catch (e) {
+      return res.status(400).send("error: link bi cat hoac sai (k dai " + k.length + " ky tu, can day du). Hay tao anh tu app Locket, dung copy link bang tay.");
+    }
     const secret = process.env.FILTER_SECRET;
     if (!secret || p.s !== secret) return res.status(403).send("error: forbidden");
 
