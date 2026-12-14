@@ -111,6 +111,41 @@ module.exports = async (req, res) => {
         errs.push("#" + idx + " (..." + String(acc.a).slice(-4) + ") " + e.message);
       }
     }
+    // Dự phòng: model khác (img2img) nếu flux-2-klein bị 429 trên mọi tài khoản
+    if (!b64) {
+      let idx2 = 0;
+      for (const acc of accounts) {
+        idx2++;
+        try {
+          const cr = await fetch(
+            `https://api.cloudflare.com/client/v4/accounts/${acc.a}/ai/run/@cf/runwayml/stable-diffusion-v1-5-img2img`,
+            {
+              method: "POST",
+              headers: { Authorization: `Bearer ${acc.t}`, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                prompt: prompt + SUFFIX,
+                image_b64: photo.toString("base64"),
+                strength: 0.55,
+                num_steps: 20,
+                width: SIZE,
+                height: SIZE,
+              }),
+            }
+          );
+          const ct = cr.headers.get("content-type") || "";
+          if (cr.ok && ct.startsWith("image/")) {
+            const out2 = Buffer.from(await cr.arrayBuffer());
+            res.setHeader("Content-Type", ct);
+            return res.status(200).send(out2);
+          }
+          const cj2 = await cr.json().catch(() => ({}));
+          const m2 = (cj2.errors && cj2.errors[0] && cj2.errors[0].message) || "no image";
+          errs.push("sd#" + idx2 + " " + cr.status + " " + String(m2).slice(0, 120));
+        } catch (e) {
+          errs.push("sd#" + idx2 + " " + e.message);
+        }
+      }
+    }
     if (!b64) return res.status(502).send("error: " + accounts.length + " tai khoan, tat ca loi | " + errs.join(" | "));
     const out = Buffer.from(b64, "base64");
     res.setHeader("Content-Type", sniff(out));
