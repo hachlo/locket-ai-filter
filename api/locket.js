@@ -1,4 +1,4 @@
-// Locket gọi bằng link: /api/locket?k=<base64url JSON {u: link ảnh, p: prompt của Locket, f: filter_id, s: bí mật}>
+// Locket gọi bằng link: /api/locket?k=<base64url JSON {u: link ảnh, p: prompt của Locket, f: filter_id, t: thời gian, chữ ký HMAC}>
 // Trả về ảnh đã chỉnh bằng Cloudflare Workers AI (flux-2-klein-4b). Không lưu gì.
 // Biến môi trường: FILTER_SECRET, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (thêm _2, _3... cho tài khoản Cloudflare khác)
 
@@ -13,6 +13,7 @@ const FILTERS = {
   bob_cut: "Give the person a short bob haircut.",
   okay_wig: "Add a funny bright yellow bob wig.",
 };
+const crypto = require("crypto");
 const SUFFIX = " Preserve identity, pose, lighting and original background.";
 const SIZE = Number(process.env.IMG_SIZE) || 512; // đổi bằng biến IMG_SIZE nếu muốn ảnh to hơn
 
@@ -41,15 +42,17 @@ function dayVN() { return new Date(Date.now() + 7 * 3600 * 1000).toISOString().s
 module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const k = String(req.query.k || "").replace(/\.jpg$/i, "");
-    let p;
-    try {
-      p = JSON.parse(Buffer.from(k, "base64url").toString("utf8"));
-    } catch (e) {
-      return res.status(400).send("error: link bi cat hoac sai (k dai " + k.length + " ky tu, can day du). Hay tao anh tu app Locket, dung copy link bang tay.");
-    }
+    // k = base64url(payload) + "." + hex(HMAC-SHA256(FILTER_SECRET, base64url(payload))); payload có t (ms) -> hết hạn sau 15 phút
     const secret = process.env.FILTER_SECRET;
-    if (!secret || p.s !== secret) return res.status(403).send("error: forbidden");
+    if (!secret) return res.status(500).send("error: server not configured");
+    const k = String(req.query.k || "").replace(/\.jpg$/i, "");
+    const [b, sig] = k.split(".");
+    if (!b || !sig || b.length > 6000) return res.status(403).send("error: forbidden");
+    const want = crypto.createHmac("sha256", secret).update(b).digest();
+    const got = Buffer.from(sig, "hex");
+    if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return res.status(403).send("error: forbidden");
+    const p = JSON.parse(Buffer.from(b, "base64url").toString("utf8"));
+    if (!p.t || Math.abs(Date.now() - Number(p.t)) > 15 * 60 * 1000) return res.status(403).send("error: expired");
 
     const iu = new URL(String(p.u || ""));
     if (iu.hostname !== "firebasestorage.googleapis.com") return res.status(400).send("error: bad host");
@@ -74,6 +77,7 @@ module.exports = async (req, res) => {
     const pr = await fetch(iu.toString());
     if (!pr.ok) return res.status(502).send("error: photo " + pr.status);
     const photo = Buffer.from(await pr.arrayBuffer());
+    if (photo.length > 12 * 1024 * 1024) return res.status(413).send("error: photo too large");
 
     // Nhiều tài khoản Cloudflare: CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN, rồi _2, _3...
     // Thử lần lượt; tài khoản nào hết Neurons (hoặc lỗi) thì chuyển sang tài khoản kế tiếp.
@@ -87,10 +91,8 @@ module.exports = async (req, res) => {
     if (!accounts.length) return res.status(500).send("error: no cloudflare account");
 
     let b64 = null;
-    const errs = []; // lỗi của từng tài khoản (để biết tài khoản nào hỏng, lỗi gì)
-    let idx = 0;
+    let lastErr = "";
     for (const acc of accounts) {
-      idx++;
       const form = new FormData(); // tạo lại cho mỗi lần thử
       form.append("prompt", prompt);
       form.append("input_image_0", new Blob([photo]), "photo.jpg");
@@ -98,7 +100,7 @@ module.exports = async (req, res) => {
       form.append("height", String(SIZE));
       try {
         const cr = await fetch(
-          `https://api.cloudflare.com/client/v4/accounts/${acc.a}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`,
+          `https://api.cloudflare.com/client/v4/accounts/${acc.a}/ai/run/@cf/black-forest-labs/${process.env.CF_MODEL || "flux-2-klein-4b"}`,
           { method: "POST", headers: { Authorization: `Bearer ${acc.t}` }, body: form }
         );
         const cj = await cr.json().catch(() => ({}));
@@ -106,47 +108,12 @@ module.exports = async (req, res) => {
         if (cr.ok && b64) break;
         b64 = null;
         const m = (cj.errors && cj.errors[0] && cj.errors[0].message) || "no image";
-        errs.push("#" + idx + " (..." + String(acc.a).slice(-4) + ") " + cr.status + " " + String(m).slice(0, 160));
+        lastErr = "cloudflare " + cr.status + " " + String(m).slice(0, 200);
       } catch (e) {
-        errs.push("#" + idx + " (..." + String(acc.a).slice(-4) + ") " + e.message);
+        lastErr = "cloudflare " + e.message;
       }
     }
-    // Dự phòng: model khác (img2img) nếu flux-2-klein bị 429 trên mọi tài khoản
-    if (!b64) {
-      let idx2 = 0;
-      for (const acc of accounts) {
-        idx2++;
-        try {
-          const cr = await fetch(
-            `https://api.cloudflare.com/client/v4/accounts/${acc.a}/ai/run/@cf/runwayml/stable-diffusion-v1-5-img2img`,
-            {
-              method: "POST",
-              headers: { Authorization: `Bearer ${acc.t}`, "Content-Type": "application/json" },
-              body: JSON.stringify({
-                prompt: prompt + SUFFIX,
-                image_b64: photo.toString("base64"),
-                strength: 0.55,
-                num_steps: 20,
-                width: SIZE,
-                height: SIZE,
-              }),
-            }
-          );
-          const ct = cr.headers.get("content-type") || "";
-          if (cr.ok && ct.startsWith("image/")) {
-            const out2 = Buffer.from(await cr.arrayBuffer());
-            res.setHeader("Content-Type", ct);
-            return res.status(200).send(out2);
-          }
-          const cj2 = await cr.json().catch(() => ({}));
-          const m2 = (cj2.errors && cj2.errors[0] && cj2.errors[0].message) || "no image";
-          errs.push("sd#" + idx2 + " " + cr.status + " " + String(m2).slice(0, 120));
-        } catch (e) {
-          errs.push("sd#" + idx2 + " " + e.message);
-        }
-      }
-    }
-    if (!b64) return res.status(502).send("error: " + accounts.length + " tai khoan, tat ca loi | " + errs.join(" | "));
+    if (!b64) return res.status(502).send("error: " + lastErr);
     const out = Buffer.from(b64, "base64");
     res.setHeader("Content-Type", sniff(out));
     res.status(200).send(out);
